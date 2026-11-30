@@ -44,6 +44,10 @@ fn bad(e: opnsense::Error) -> ApiErr {
     (StatusCode::BAD_GATEWAY, e.to_string())
 }
 
+fn is_https_url(url: &str) -> bool {
+    url.to_ascii_lowercase().starts_with("https://")
+}
+
 async fn refresh(state: &AppState) -> opnsense::Result<()> {
     let fetched = state.client.get_entries().await?;
     *state.entries.write().await = fetched;
@@ -102,6 +106,7 @@ async fn require_auth(State(state): State<Shared>, request: Request, next: Next)
 #[tokio::main]
 async fn main() {
     let url = env::var("OPNSENSE_URL").expect("OPNSENSE_URL must be set");
+    assert!(is_https_url(&url), "OPNSENSE_URL must use HTTPS");
     let key = env::var("OPNSENSE_KEY").expect("OPNSENSE_KEY must be set");
     let secret = env::var("OPNSENSE_SECRET").expect("OPNSENSE_SECRET must be set");
     let auth_username = env::var("APP_USERNAME").expect("APP_USERNAME must be set");
@@ -205,5 +210,12 @@ mod tests {
         assert!(is_authenticated(&headers, "admin", "secret"));
         assert!(!is_authenticated(&headers, "admin", "wrong"));
         assert!(!is_authenticated(&headers, "other", "secret"));
+    }
+
+    #[test]
+    fn opnsense_url_must_use_https() {
+        assert!(is_https_url("https://firewall.example"));
+        assert!(is_https_url("HTTPS://firewall.example"));
+        assert!(!is_https_url("http://firewall.example"));
     }
 }

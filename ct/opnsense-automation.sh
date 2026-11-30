@@ -86,7 +86,7 @@ esac
 
 OPNSENSE_URL=""
 read -r -p "OPNsense URL (for example https://192.168.1.1): " OPNSENSE_URL
-[[ "$OPNSENSE_URL" =~ ^https?://[^[:space:]]+$ ]] || fail "Enter a valid OPNsense http:// or https:// URL."
+[[ "$OPNSENSE_URL" =~ ^https://[^[:space:]]+$ ]] || fail "Enter an OPNsense HTTPS URL."
 OPNSENSE_KEY=""
 read -r -s -p "OPNsense API key: " OPNSENSE_KEY
 printf '\n'
