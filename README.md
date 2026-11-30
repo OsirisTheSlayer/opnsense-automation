@@ -12,20 +12,15 @@ A small Rust web app for viewing DHCP leases and managing static IPv4 reservatio
 
 ## Install on Proxmox VE
 
-The installer creates a Debian 12 LXC on the Proxmox host, builds the application inside it, and installs a systemd service. Review the [installer on `master`](https://github.com/OsirisTheSlayer/opnsense-automation/blob/master/ct/opnsense-automation.sh) before running it.
+The installer creates a Debian 12 LXC on the Proxmox host, builds the application inside it, and installs a systemd service.
 
-Run this from a root shell on the Proxmox VE host, not from inside an LXC:
+Run this single command from a root shell on the Proxmox VE host, not from inside an LXC:
 
 ```bash
-set -euo pipefail
-installer="$(mktemp)"
-trap 'rm -f "$installer"' EXIT
-curl -fsSL -o "$installer" https://raw.githubusercontent.com/OsirisTheSlayer/opnsense-automation/de20da1/ct/opnsense-automation.sh
-printf '025CD00FD91657458841E07E945EC6B803F57707A2B760E9E391A16909F4CBAF  %s\n' "$installer" | sha256sum --check -
-bash "$installer"
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/OsirisTheSlayer/opnsense-automation/master/ct/opnsense-automation.sh)"
 ```
 
-The repository must be publicly accessible to `curl`. The install command downloads the installer from a fixed commit and checks its SHA-256 before executing it as root. The installer also verifies the Rust bootstrap binary and builds application source from a pinned Git commit.
+The repository must be publicly accessible. This command downloads and runs the installer as root; review the [installer source](https://github.com/OsirisTheSlayer/opnsense-automation/blob/master/ct/opnsense-automation.sh) before running it. The installer verifies the Rust bootstrap binary and builds application source from a pinned Git commit.
 
 ### Installer prompts and defaults
 
@@ -36,9 +31,10 @@ The installer asks for:
 - Proxmox storage for the container and Debian template.
 - Network bridge and DHCP or static IPv4 configuration.
 - OPNsense URL, API key, and API secret.
-- Web UI username and password.
+- Optional Arcane agent token (entered without echo).
+- The web UI username is `admin`; the installer generates a random password.
 
-API and web UI credentials are entered without echo and stored in `/etc/dhcp-web.env` inside the container with root-only file permissions. OPNsense TLS certificate verification is always enabled; install the appropriate CA certificate in the container if OPNsense uses a private CA.
+The installer copies `.env.example` to `/opt/opnsense-automation/.env`, fills it with the prompted OPNsense values and optional Arcane token, and generates the web credentials. The systemd service loads this file with `EnvironmentFile`; the Rust app does not consume `ARCANE_TOKEN`, and this installer does not install an Arcane agent. The `.env` and `credentials.txt` files are root-only (`0600`) inside the container. Retrieve the generated credentials with `pct exec <container-id> -- cat /opt/opnsense-automation/credentials.txt`. OPNsense TLS certificate verification is always enabled; install the appropriate CA certificate in the container if OPNsense uses a private CA.
 
 The installer requires an active Proxmox storage that supports LXC root directories and another that supports LXC templates. The selected network bridge must exist on the Proxmox host. The host and new container need internet access to download the Debian template, Rust toolchain, dependencies, and project source.
 
@@ -46,7 +42,7 @@ When installation completes, open `http://<container-ip>:3000` and authenticate 
 
 ## OPNsense API configuration
 
-Create an OPNsense API key with permissions for the DHCP/Kea operations the app uses. Enter the OPNsense HTTPS base URL, API key, and API secret when prompted by the installer. HTTP is rejected because API credentials must not be sent in cleartext.
+Create an OPNsense API key with permissions for the DHCP/Kea operations the app uses. Enter the OPNsense HTTPS base URL, API key, and API secret when prompted by the installer. The optional Arcane token is also prompted for and stored in the environment file; it is only relevant to an Arcane agent deployment. HTTP is rejected because API credentials must not be sent in cleartext.
 
 The application reads these environment variables:
 

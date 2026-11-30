@@ -39,7 +39,7 @@ command -v pvesh >/dev/null || fail "pvesh is required to allocate a container I
 if [[ -t 0 ]]; then
     :
 else
-    fail "This installer needs an interactive terminal for container settings and OPNsense credentials."
+    fail "This installer needs an interactive terminal for container settings and credentials."
 fi
 
 CTID_DEFAULT="$(pvesh get /cluster/nextid)"
@@ -96,22 +96,20 @@ read -r -s -p "OPNsense API secret: " OPNSENSE_SECRET
 printf '\n'
 [[ -n "$OPNSENSE_SECRET" ]] || fail "The OPNsense API secret cannot be empty."
 
-APP_USERNAME="$(prompt_default "Web UI username" "admin")"
-[[ -n "$APP_USERNAME" && "$APP_USERNAME" != *:* ]] || fail "Web UI username must be non-empty and cannot contain a colon."
-APP_PASSWORD=""
-APP_PASSWORD_CONFIRM=""
-read -r -s -p "Web UI password: " APP_PASSWORD
+ARCANE_TOKEN=""
+read -r -s -p "Arcane agent token (optional; leave blank if unused): " ARCANE_TOKEN
 printf '\n'
-read -r -s -p "Confirm web UI password: " APP_PASSWORD_CONFIRM
-printf '\n'
-[[ -n "$APP_PASSWORD" && "$APP_PASSWORD" == "$APP_PASSWORD_CONFIRM" ]] || fail "Web UI passwords must be non-empty and match."
-(( ${#APP_PASSWORD} >= 16 )) || fail "Web UI password must be at least 16 characters."
+
+APP_USERNAME="admin"
+APP_PASSWORD="$(od -An -N24 -tx1 /dev/urandom | tr -d '[:space:]')"
+(( ${#APP_PASSWORD} == 48 )) || fail "Could not generate the web UI password."
 
 TMP_DIR="$(mktemp -d)"
 chmod 700 "$TMP_DIR"
 trap 'status=$?; rm -rf "$TMP_DIR"; if [[ $status -ne 0 ]]; then printf "Installation failed (exit %s). Container %s may have been created; inspect it before retrying.\n" "$status" "$CTID" >&2; fi; exit "$status"' EXIT
 
 cat > "$TMP_DIR/$APP_NAME.env" <<EOF
+ARCANE_TOKEN=$(systemd_quote "$ARCANE_TOKEN")
 OPNSENSE_URL=$(systemd_quote "$OPNSENSE_URL")
 OPNSENSE_KEY=$(systemd_quote "$OPNSENSE_KEY")
 OPNSENSE_SECRET=$(systemd_quote "$OPNSENSE_SECRET")
@@ -119,7 +117,12 @@ APP_USERNAME=$(systemd_quote "$APP_USERNAME")
 APP_PASSWORD=$(systemd_quote "$APP_PASSWORD")
 EOF
 chmod 600 "$TMP_DIR/$APP_NAME.env"
-unset APP_PASSWORD APP_PASSWORD_CONFIRM OPNSENSE_KEY OPNSENSE_SECRET
+cat > "$TMP_DIR/credentials.txt" <<EOF
+Web UI username: $APP_USERNAME
+Web UI password: $APP_PASSWORD
+EOF
+chmod 600 "$TMP_DIR/credentials.txt"
+unset APP_PASSWORD OPNSENSE_KEY OPNSENSE_SECRET ARCANE_TOKEN
 
 cat > "$TMP_DIR/$APP_NAME.service" <<'EOF'
 [Unit]
@@ -131,7 +134,7 @@ Wants=network-online.target
 Type=simple
 User=dhcp-web
 Group=dhcp-web
-EnvironmentFile=/etc/dhcp-web.env
+EnvironmentFile=/opt/opnsense-automation/.env
 ExecStart=/usr/local/bin/dhcp-web
 Restart=on-failure
 RestartSec=5
@@ -186,19 +189,24 @@ pct exec "$CTID" -- env \
     /tmp/rustup-init -y --profile minimal
     rm -f /tmp/rustup-init
     export PATH="/root/.cargo/bin:$PATH"
-    git clone --no-checkout --single-branch --branch master "$REPOSITORY" /opt/opnsense-automation
-    git -C /opt/opnsense-automation checkout --detach "$SOURCE_REVISION"
-    test "$(git -C /opt/opnsense-automation rev-parse HEAD)" = "$SOURCE_REVISION"
-    cd /opt/opnsense-automation
+    git clone --no-checkout --single-branch --branch master "$REPOSITORY" /tmp/opnsense-automation-build
+    git -C /tmp/opnsense-automation-build checkout --detach "$SOURCE_REVISION"
+    test "$(git -C /tmp/opnsense-automation-build rev-parse HEAD)" = "$SOURCE_REVISION"
+    cd /tmp/opnsense-automation-build
+    install -d -o root -g root -m 0700 /opt/opnsense-automation
+    cp .env.example /opt/opnsense-automation/.env
+    chmod 600 /opt/opnsense-automation/.env
     cargo build --locked --release --jobs 2
     install -o root -g root -m 0755 "target/release/dhcp-web" /usr/local/bin/dhcp-web
     groupadd --system dhcp-web
     useradd --system --gid dhcp-web --home-dir /nonexistent --shell /usr/sbin/nologin dhcp-web
 '
 
-pct push "$CTID" "$TMP_DIR/$APP_NAME.env" "/etc/$APP_NAME.env"
+pct push "$CTID" "$TMP_DIR/$APP_NAME.env" "/opt/opnsense-automation/.env"
+pct push "$CTID" "$TMP_DIR/credentials.txt" "/opt/opnsense-automation/credentials.txt"
 pct push "$CTID" "$TMP_DIR/$APP_NAME.service" "/etc/systemd/system/$APP_NAME.service"
-pct exec "$CTID" -- chmod 600 "/etc/$APP_NAME.env"
+pct exec "$CTID" -- chown root:root /opt/opnsense-automation/.env /opt/opnsense-automation/credentials.txt
+pct exec "$CTID" -- chmod 600 /opt/opnsense-automation/.env /opt/opnsense-automation/credentials.txt
 pct exec "$CTID" -- systemctl daemon-reload
 pct exec "$CTID" -- systemctl enable --now "$APP_NAME.service"
 pct exec "$CTID" -- systemctl is-active --quiet "$APP_NAME.service"
@@ -206,7 +214,7 @@ pct exec "$CTID" -- systemctl is-active --quiet "$APP_NAME.service"
 printf 'Removing build-only files and dependencies...\n'
 pct exec "$CTID" -- bash -lc '
     set -euo pipefail
-    rm -rf /opt/opnsense-automation /root/.cargo /root/.rustup
+    rm -rf /tmp/opnsense-automation-build /root/.cargo /root/.rustup
     DEBIAN_FRONTEND=noninteractive apt-get purge -y build-essential cmake curl git
     apt-get autoremove -y
     apt-get clean
@@ -217,5 +225,7 @@ CONTAINER_IP="$(pct exec "$CTID" -- hostname -I | awk '{ print $1 }')"
 printf '\nInstallation complete.\n'
 printf 'Container: %s (%s)\n' "$CTID" "$HOSTNAME"
 printf 'Web UI:    http://%s:3000\n' "${CONTAINER_IP:-<container-ip>}"
+printf 'Username:  %s\n' "$APP_USERNAME"
+printf 'Credentials: pct exec %s -- cat /opt/opnsense-automation/credentials.txt\n' "$CTID"
 printf 'Service:   pct exec %s -- systemctl status %s\n' "$CTID" "$APP_NAME"
 printf 'Logs:      pct exec %s -- journalctl -u %s -f\n' "$CTID" "$APP_NAME"
