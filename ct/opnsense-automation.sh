@@ -2,7 +2,7 @@
 set -Eeuo pipefail
 
 REPOSITORY="https://github.com/OsirisTheSlayer/opnsense-automation.git"
-SOURCE_REVISION="f0a73c8a161d088a9ce07081edd04af82f1750c9"
+SOURCE_REVISION="2c53d775d1773b4c9db0ebbd1a493714ca64daf9"
 RUSTUP_INIT_SHA256="b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55"
 APP_NAME="dhcp-web"
 
