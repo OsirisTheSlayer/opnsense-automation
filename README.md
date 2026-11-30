@@ -12,7 +12,7 @@ A small Rust web app for viewing DHCP leases and managing static IPv4 reservatio
 
 ## Install on Proxmox VE
 
-The installer creates a Debian 12 LXC on the Proxmox host, builds the application inside it, and installs a systemd service.
+The installer presents an interactive `whiptail` text-based wizard, creates a Debian 12 LXC on the Proxmox host, builds the application inside it, and installs a systemd service.
 
 Run this single command from a root shell on the Proxmox VE host, not from inside an LXC:
 

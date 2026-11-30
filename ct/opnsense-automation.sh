@@ -5,9 +5,16 @@ REPOSITORY="https://github.com/OsirisTheSlayer/opnsense-automation.git"
 SOURCE_REVISION="2c53d775d1773b4c9db0ebbd1a493714ca64daf9"
 RUSTUP_INIT_SHA256="b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55"
 APP_NAME="dhcp-web"
+UI_TITLE="OPNsense Automation LXC Installer"
+UI_BACKTITLE="Proxmox VE"
 
 fail() {
-    printf 'Error: %s\n' "$*" >&2
+    local message="$*"
+    if command -v whiptail >/dev/null 2>&1 && [[ -t 0 ]]; then
+        whiptail --backtitle "$UI_BACKTITLE" --title "$UI_TITLE" --msgbox "Error: $message" 10 76 || true
+    else
+        printf 'Error: %s\n' "$message" >&2
+    fi
     exit 1
 }
 
@@ -15,8 +22,36 @@ prompt_default() {
     local label="$1"
     local default="$2"
     local value
-    read -r -p "$label [$default]: " value
+    value="$(whiptail --backtitle "$UI_BACKTITLE" --title "$UI_TITLE" \
+        --inputbox "$label" 10 76 "$default" 3>&1 1>&2 2>&3)" || fail "Installation cancelled."
     printf '%s' "${value:-$default}"
+}
+
+prompt_value() {
+    local label="$1"
+    local value
+    value="$(whiptail --backtitle "$UI_BACKTITLE" --title "$UI_TITLE" \
+        --inputbox "$label" 10 76 3>&1 1>&2 2>&3)" || fail "Installation cancelled."
+    printf '%s' "$value"
+}
+
+prompt_secret() {
+    local label="$1"
+    local value
+    value="$(whiptail --backtitle "$UI_BACKTITLE" --title "$UI_TITLE" \
+        --passwordbox "$label" 10 76 3>&1 1>&2 2>&3)" || fail "Installation cancelled."
+    printf '%s' "$value"
+}
+
+select_option() {
+    local prompt="$1"
+    local default="$2"
+    shift 2
+    local value
+    value="$(whiptail --backtitle "$UI_BACKTITLE" --title "$UI_TITLE" \
+        --default-item "$default" --menu "$prompt" 18 76 8 "$@" 3>&1 1>&2 2>&3)" \
+        || fail "Installation cancelled."
+    printf '%s' "$value"
 }
 
 require_number() {
@@ -31,16 +66,20 @@ systemd_quote() {
 }
 
 [[ "$EUID" -eq 0 ]] || fail "Run this installer as root on the Proxmox host."
+command -v whiptail >/dev/null || fail "whiptail is required for the installer dialogs."
 command -v pct >/dev/null || fail "This does not appear to be a Proxmox VE host (pct not found)."
 command -v pveam >/dev/null || fail "pveam is required to download the Debian LXC template."
 command -v pvesm >/dev/null || fail "pvesm is required to find Proxmox storage."
 command -v pvesh >/dev/null || fail "pvesh is required to allocate a container ID."
 
-if [[ -t 0 ]]; then
+if [[ -t 0 && -t 1 ]]; then
     :
 else
-    fail "This installer needs an interactive terminal for container settings and credentials."
+    fail "This installer needs an interactive terminal for its dialog interface."
 fi
+
+whiptail --backtitle "$UI_BACKTITLE" --title "$UI_TITLE" \
+    --msgbox "This wizard will create a Debian 12 LXC and install the OPNsense automation service." 10 76
 
 CTID_DEFAULT="$(pvesh get /cluster/nextid)"
 CTID="$(prompt_default "Container ID" "$CTID_DEFAULT")"
@@ -62,14 +101,24 @@ mapfile -t TEMPLATE_STORAGES < <(pvesm status -content vztmpl | awk 'NR > 1 && $
 (( ${#ROOT_STORAGES[@]} > 0 )) || fail "No active storage supports LXC root directories."
 (( ${#TEMPLATE_STORAGES[@]} > 0 )) || fail "No active storage supports LXC templates."
 
-ROOT_STORAGE="$(prompt_default "Container storage" "${ROOT_STORAGES[0]}")"
-TEMPLATE_STORAGE="$(prompt_default "Template storage" "${TEMPLATE_STORAGES[0]}")"
+ROOT_STORAGE_OPTIONS=()
+for storage in "${ROOT_STORAGES[@]}"; do
+    ROOT_STORAGE_OPTIONS+=("$storage" "LXC container storage")
+done
+ROOT_STORAGE="$(select_option "Select storage for the container" "${ROOT_STORAGES[0]}" "${ROOT_STORAGE_OPTIONS[@]}")"
+TEMPLATE_STORAGE_OPTIONS=()
+for storage in "${TEMPLATE_STORAGES[@]}"; do
+    TEMPLATE_STORAGE_OPTIONS+=("$storage" "LXC template storage")
+done
+TEMPLATE_STORAGE="$(select_option "Select storage for the Debian template" "${TEMPLATE_STORAGES[0]}" "${TEMPLATE_STORAGE_OPTIONS[@]}")"
 [[ " ${ROOT_STORAGES[*]} " == *" $ROOT_STORAGE "* ]] || fail "Storage '$ROOT_STORAGE' is not an active LXC root-directory storage."
 [[ " ${TEMPLATE_STORAGES[*]} " == *" $TEMPLATE_STORAGE "* ]] || fail "Storage '$TEMPLATE_STORAGE' is not an active template storage."
 
 BRIDGE="$(prompt_default "Network bridge" "vmbr0")"
 [[ -d "/sys/class/net/$BRIDGE" ]] || fail "Network bridge '$BRIDGE' does not exist on this Proxmox host."
-IP_MODE="$(prompt_default "IPv4 configuration (dhcp/static)" "dhcp")"
+IP_MODE="$(select_option "Select IPv4 configuration" "dhcp" \
+    dhcp "Use DHCP" \
+    static "Set a static IPv4 address")"
 case "$IP_MODE" in
     dhcp)
         NET_CONFIG="name=eth0,bridge=$BRIDGE,ip=dhcp"
@@ -84,21 +133,15 @@ case "$IP_MODE" in
         ;;
 esac
 
-OPNSENSE_URL=""
-read -r -p "OPNsense URL (for example https://192.168.1.1): " OPNSENSE_URL
+OPNSENSE_URL="$(prompt_value "OPNsense HTTPS URL (for example https://192.168.1.1)")"
 [[ "$OPNSENSE_URL" =~ ^https://[^[:space:]]+$ ]] || fail "Enter an OPNsense HTTPS URL."
-OPNSENSE_KEY=""
-read -r -s -p "OPNsense API key: " OPNSENSE_KEY
-printf '\n'
+OPNSENSE_KEY="$(prompt_secret "OPNsense API key")"
 [[ -n "$OPNSENSE_KEY" ]] || fail "The OPNsense API key cannot be empty."
-OPNSENSE_SECRET=""
-read -r -s -p "OPNsense API secret: " OPNSENSE_SECRET
-printf '\n'
+OPNSENSE_SECRET="$(prompt_secret "OPNsense API secret")"
 [[ -n "$OPNSENSE_SECRET" ]] || fail "The OPNsense API secret cannot be empty."
 
 ARCANE_TOKEN=""
-read -r -s -p "Arcane agent token (optional; leave blank if unused): " ARCANE_TOKEN
-printf '\n'
+ARCANE_TOKEN="$(prompt_secret "Arcane agent token (optional; leave blank if unused)")"
 
 APP_USERNAME="admin"
 APP_PASSWORD="$(od -An -N24 -tx1 /dev/urandom | tr -d '[:space:]')"
@@ -222,10 +265,11 @@ pct exec "$CTID" -- bash -lc '
 '
 
 CONTAINER_IP="$(pct exec "$CTID" -- hostname -I | awk '{ print $1 }')"
-printf '\nInstallation complete.\n'
-printf 'Container: %s (%s)\n' "$CTID" "$HOSTNAME"
-printf 'Web UI:    http://%s:3000\n' "${CONTAINER_IP:-<container-ip>}"
-printf 'Username:  %s\n' "$APP_USERNAME"
-printf 'Credentials: pct exec %s -- cat /opt/opnsense-automation/credentials.txt\n' "$CTID"
-printf 'Service:   pct exec %s -- systemctl status %s\n' "$CTID" "$APP_NAME"
-printf 'Logs:      pct exec %s -- journalctl -u %s -f\n' "$CTID" "$APP_NAME"
+whiptail --backtitle "$UI_BACKTITLE" --title "$UI_TITLE" \
+    --msgbox "Installation complete.
+
+Container:   $CTID ($HOSTNAME)
+Web UI:      http://${CONTAINER_IP:-<container-ip>}:3000
+Username:    $APP_USERNAME
+Credentials: pct exec $CTID -- cat /opt/opnsense-automation/credentials.txt
+Service:     pct exec $CTID -- systemctl status $APP_NAME" 16 80
