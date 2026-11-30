@@ -1,0 +1,38 @@
+services:
+  dhcp-web:
+    restart: unless-stopped
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      - OPNSENSE_URL=${OPNSENSE_URL}
+      - OPNSENSE_KEY=${OPNSENSE_KEY}
+      - OPNSENSE_SECRET=${OPNSENSE_SECRET}
+    depends_on:
+      - db
+  db:
+    restart: unless-stopped
+    image: postgres:13
+    environment:
+      - POSTGRES_USER=postgres
+      - POSTGRES_PASSWORD=postgres
+      - POSTGRES_DB=dhcp_db
+      - PGDATA=/var/lib/postgresql/data
+    volumes:
+      - db-data:/var/lib/postgresql/data
+
+  # Agent - connects outbound, no exposed ports required
+  arcane-agent:
+    container_name: arcane-agent
+    restart: unless-stopped
+    image: ghcr.io/getarcaneapp/agent:latest
+    environment:
+      - ARCANE_AGENT=true
+      - ARCANE_AGENT_TRANSPORT=auto
+      - ARCANE_AGENT_TOKEN=${ARCANE_TOKEN}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - arcane-data:/app/data
+volumes:
+  arcane-data:
+  db-data:

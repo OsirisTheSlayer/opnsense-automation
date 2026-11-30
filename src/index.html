@@ -1,0 +1,450 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>OPNsense DHCP Manager</title>
+    <style>
+        :root {
+            color-scheme: dark;
+            --background: #111827;
+            --surface: #1f2937;
+            --surface-hover: #263244;
+            --border: #374151;
+            --text: #f9fafb;
+            --muted: #9ca3af;
+            --accent: #3b82f6;
+            --success: #22c55e;
+            --danger: #ef4444;
+        }
+
+        * { box-sizing: border-box; }
+
+        body {
+            margin: 0;
+            min-height: 100vh;
+            background: var(--background);
+            color: var(--text);
+            font-family: Inter, system-ui, -apple-system, sans-serif;
+        }
+
+        main {
+            width: min(1100px, calc(100% - 32px));
+            margin: 0 auto;
+            padding: 32px 0;
+        }
+
+        header {
+            display: flex;
+            align-items: center;
+            justify-content-between;
+            gap: 16px;
+            margin-bottom: 18px;
+        }
+
+        h1 {
+            margin: 0;
+            font-size: 24px;
+            letter-spacing: -0.02em;
+        }
+
+        .toolbar {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        #status {
+            color: var(--muted);
+            font-size: 13px;
+        }
+
+        button {
+            min-height: 36px;
+            border: 1px solid var(--border);
+            border-radius: 7px;
+            background: var(--surface);
+            color: var(--text);
+            padding: 7px 12px;
+            cursor: pointer;
+        }
+
+        button:hover { background: var(--surface-hover); }
+        button:disabled { cursor: wait; opacity: 0.55; }
+
+        #refresh-button {
+            background: var(--accent);
+            border-color: var(--accent);
+        }
+
+        #refresh-button:hover { background: #2563eb; }
+
+        .table-wrap {
+            overflow-x: auto;
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            background: var(--surface);
+        }
+
+        table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 14px;
+        }
+
+        th, td {
+            padding: 12px 14px;
+            border-bottom: 1px solid var(--border);
+            text-align: left;
+            white-space: nowrap;
+        }
+
+        th {
+            background: #192231;
+            color: var(--muted);
+            font-size: 12px;
+            text-transform: uppercase;
+            letter-spacing: 0.06em;
+        }
+
+        tbody tr:last-child td { border-bottom: 0; }
+        tbody tr:hover { background: var(--surface-hover); }
+
+        .mac, .address {
+            font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        }
+
+        .badge {
+            display: inline-block;
+            border-radius: 999px;
+            padding: 3px 8px;
+            font-size: 12px;
+            font-weight: 700;
+        }
+
+        .badge.static {
+            background: rgba(34, 197, 94, 0.15);
+            color: #86efac;
+        }
+
+        .badge.dynamic {
+            background: rgba(59, 130, 246, 0.15);
+            color: #93c5fd;
+        }
+
+        .actions {
+            display: flex;
+            justify-content: flex-end;
+            gap: 6px;
+        }
+
+        .icon-button {
+            min-width: 36px;
+            padding: 7px 9px;
+            font-size: 16px;
+        }
+
+        .delete-button {
+            color: #fca5a5;
+        }
+
+        #empty, #error {
+            margin: 0;
+            padding: 24px;
+            text-align: center;
+            color: var(--muted);
+        }
+
+        #error {
+            color: #fca5a5;
+            border-bottom: 1px solid var(--border);
+        }
+
+        dialog {
+            width: min(420px, calc(100% - 32px));
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            background: var(--surface);
+            color: var(--text);
+            padding: 20px;
+        }
+
+        dialog::backdrop { background: rgba(0, 0, 0, 0.72); }
+
+        dialog h2 {
+            margin: 0 0 18px;
+            font-size: 18px;
+        }
+
+        label {
+            display: block;
+            margin-top: 12px;
+            color: var(--muted);
+            font-size: 13px;
+        }
+
+        input {
+            width: 100%;
+            margin-top: 6px;
+            border: 1px solid var(--border);
+            border-radius: 7px;
+            background: #111827;
+            color: var(--text);
+            padding: 9px 10px;
+            font: inherit;
+        }
+
+        .dialog-actions {
+            display: flex;
+            justify-content: flex-end;
+            gap: 8px;
+            margin-top: 18px;
+        }
+
+        .primary { background: var(--accent); border-color: var(--accent); }
+
+        @media (max-width: 700px) {
+            main { width: min(100% - 20px, 1100px); padding-top: 20px; }
+            header { align-items: flex-start; }
+            h1 { font-size: 20px; }
+            #status { display: none; }
+        }
+    </style>
+</head>
+<body>
+    <main>
+        <header>
+            <h1>DHCP Reservations</h1>
+            <div class="toolbar">
+                <span id="status">Loading...</span>
+                <button id="refresh-button" type="button">Refresh</button>
+            </div>
+        </header>
+
+        <div class="table-wrap">
+            <p id="error" hidden></p>
+            <table>
+                <thead>
+                    <tr>
+                        <th>IP address</th>
+                        <th>MAC address</th>
+                        <th>Hostname</th>
+                        <th>Type</th>
+                        <th><span class="actions">Actions</span></th>
+                    </tr>
+                </thead>
+                <tbody id="leases"></tbody>
+            </table>
+            <p id="empty" hidden>No DHCP entries found.</p>
+        </div>
+    </main>
+
+    <dialog id="mapping-dialog">
+        <form id="mapping-form">
+            <h2 id="dialog-title">Static mapping</h2>
+            <label>
+                IP address
+                <input id="address-input" name="address" required pattern="(?:\d{1,3}\.){3}\d{1,3}">
+            </label>
+            <label>
+                MAC address
+                <input id="mac-input" name="mac" required>
+            </label>
+            <label>
+                Hostname
+                <input id="hostname-input" name="hostname">
+            </label>
+            <div class="dialog-actions">
+                <button id="cancel-button" type="button">Cancel</button>
+                <button class="primary" type="submit">Save</button>
+            </div>
+        </form>
+    </dialog>
+
+    <script>
+        const tbody = document.getElementById("leases");
+        const status = document.getElementById("status");
+        const errorBox = document.getElementById("error");
+        const empty = document.getElementById("empty");
+        const refreshButton = document.getElementById("refresh-button");
+        const dialog = document.getElementById("mapping-dialog");
+        const form = document.getElementById("mapping-form");
+        const dialogTitle = document.getElementById("dialog-title");
+        const addressInput = document.getElementById("address-input");
+        const macInput = document.getElementById("mac-input");
+        const hostnameInput = document.getElementById("hostname-input");
+        let editingEntry = null;
+
+        function escapeHtml(value) {
+            const node = document.createElement("span");
+            node.textContent = value == null ? "" : String(value);
+            return node.innerHTML;
+        }
+
+        function showError(message) {
+            errorBox.textContent = message;
+            errorBox.hidden = false;
+        }
+
+        function clearError() {
+            errorBox.hidden = true;
+            errorBox.textContent = "";
+        }
+
+        async function responseError(response) {
+            let message = `Request failed (${response.status})`;
+            try {
+                const text = await response.text();
+                if (text) message = text;
+            } catch (_) {}
+            throw new Error(message);
+        }
+
+        async function api(url, options = {}) {
+            const response = await fetch(url, options);
+            if (!response.ok) await responseError(response);
+            return response;
+        }
+
+        function actionButton(title, label, className, handler) {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = `icon-button ${className || ""}`;
+            button.title = title;
+            button.setAttribute("aria-label", title);
+            button.textContent = label;
+            button.addEventListener("click", handler);
+            return button;
+        }
+
+        function render(entries) {
+            tbody.replaceChildren();
+            empty.hidden = entries.length !== 0;
+
+            for (const entry of entries) {
+                const row = document.createElement("tr");
+                row.innerHTML = `
+                    <td class="address">${escapeHtml(entry.address)}</td>
+                    <td class="mac">${escapeHtml(entry.mac)}</td>
+                    <td>${escapeHtml(entry.hostname)}</td>
+                    <td><span class="badge ${entry.is_static ? "static" : "dynamic"}">${entry.is_static ? "Static" : "Dynamic"}</span></td>
+                `;
+
+                const actionCell = document.createElement("td");
+                const actions = document.createElement("div");
+                actions.className = "actions";
+
+                if (entry.is_static && entry.uuid) {
+                    actions.append(
+                        actionButton("Edit static mapping", "✎", "", () => openEdit(entry)),
+                        actionButton("Delete static mapping", "🗑", "delete-button", () => deleteMapping(entry))
+                    );
+                } else {
+                    actions.append(
+                        actionButton("Make static", "+", "", () => openCreate(entry))
+                    );
+                }
+
+                actionCell.append(actions);
+                row.append(actionCell);
+                tbody.append(row);
+            }
+        }
+
+        async function loadEntries() {
+            clearError();
+            try {
+                const response = await fetch("/leases", { cache: "no-store" });
+                if (!response.ok) await responseError(response);
+                render(await response.json());
+            } catch (error) {
+                showError(error.message);
+            }
+        }
+
+        async function refresh() {
+            clearError();
+            refreshButton.disabled = true;
+            status.textContent = "Refreshing...";
+            try {
+                await api("/refresh", { method: "POST" });
+                await loadEntries();
+                status.textContent = `Updated ${new Date().toLocaleTimeString()}`;
+            } catch (error) {
+                showError(error.message);
+                status.textContent = "Refresh failed";
+            } finally {
+                refreshButton.disabled = false;
+            }
+        }
+
+        function openCreate(entry) {
+            editingEntry = null;
+            dialogTitle.textContent = "Make static";
+            addressInput.value = entry.address;
+            macInput.value = entry.mac;
+            macInput.readOnly = false;
+            hostnameInput.value = entry.hostname;
+            dialog.showModal();
+        }
+
+        function openEdit(entry) {
+            editingEntry = entry;
+            dialogTitle.textContent = "Edit static mapping";
+            addressInput.value = entry.address;
+            macInput.value = entry.mac;
+            macInput.readOnly = true;
+            hostnameInput.value = entry.hostname;
+            dialog.showModal();
+        }
+
+        async function deleteMapping(entry) {
+            if (!confirm(`Delete the static mapping for ${entry.address} (${entry.mac})?`)) return;
+            try {
+                await api(`/static-mappings/${encodeURIComponent(entry.uuid)}`, { method: "DELETE" });
+                await refresh();
+            } catch (error) {
+                showError(error.message);
+            }
+        }
+
+        form.addEventListener("submit", async (event) => {
+            event.preventDefault();
+            const submitButton = form.querySelector('button[type="submit"]');
+            submitButton.disabled = true;
+            const payload = {
+                address: addressInput.value.trim(),
+                hostname: hostnameInput.value.trim()
+            };
+
+            try {
+                if (editingEntry) {
+                    await api(`/static-mappings/${encodeURIComponent(editingEntry.uuid)}`, {
+                        method: "PATCH",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify(payload)
+                    });
+                } else {
+                    await api("/static-mappings", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ mac: macInput.value.trim(), ...payload })
+                    });
+                }
+                dialog.close();
+                await refresh();
+            } catch (error) {
+                showError(error.message);
+            } finally {
+                submitButton.disabled = false;
+            }
+        });
+
+        document.getElementById("cancel-button").addEventListener("click", () => dialog.close());
+        refreshButton.addEventListener("click", refresh);
+
+        loadEntries();
+        setInterval(loadEntries, 30000);
+    </script>
+</body>
+</html>
