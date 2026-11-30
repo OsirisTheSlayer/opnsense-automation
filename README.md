@@ -17,10 +17,15 @@ The installer creates a Debian 12 LXC on the Proxmox host, builds the applicatio
 Run this from a root shell on the Proxmox VE host, not from inside an LXC:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/OsirisTheSlayer/opnsense-automation/master/ct/opnsense-automation.sh | bash
+set -euo pipefail
+installer="$(mktemp)"
+trap 'rm -f "$installer"' EXIT
+curl -fsSL -o "$installer" https://raw.githubusercontent.com/OsirisTheSlayer/opnsense-automation/de20da1/ct/opnsense-automation.sh
+printf '025CD00FD91657458841E07E945EC6B803F57707A2B760E9E391A16909F4CBAF  %s\n' "$installer" | sha256sum --check -
+bash "$installer"
 ```
 
-The repository must be publicly accessible to `curl`. The installer checks the downloaded Rust installer against a pinned SHA-256 checksum and builds application source from a pinned Git commit.
+The repository must be publicly accessible to `curl`. The install command downloads the installer from a fixed commit and checks its SHA-256 before executing it as root. The installer also verifies the Rust bootstrap binary and builds application source from a pinned Git commit.
 
 ### Installer prompts and defaults
 
@@ -41,7 +46,7 @@ When installation completes, open `http://<container-ip>:3000` and authenticate 
 
 ## OPNsense API configuration
 
-Create an OPNsense API key with permissions for the DHCP/Kea operations the app uses. Enter the OPNsense base URL, API key, and API secret when prompted by the installer.
+Create an OPNsense API key with permissions for the DHCP/Kea operations the app uses. Enter the OPNsense HTTPS base URL, API key, and API secret when prompted by the installer. HTTP is rejected because API credentials must not be sent in cleartext.
 
 The application reads these environment variables:
 
