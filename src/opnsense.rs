@@ -51,9 +51,8 @@ fn valid_uuid(id: &str) -> bool {
 }
 
 impl Client {
-    pub fn new(url: &str, key: String, secret: String, insecure: bool) -> Result<Self> {
+    pub fn new(url: &str, key: String, secret: String) -> Result<Self> {
         let http = Http::builder()
-            .danger_accept_invalid_certs(insecure)
             .timeout(Duration::from_secs(15))
             .build()?;
         Ok(Self {

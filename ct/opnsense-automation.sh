@@ -2,7 +2,8 @@
 set -Eeuo pipefail
 
 REPOSITORY="https://github.com/OsirisTheSlayer/opnsense-automation.git"
-BRANCH="main"
+SOURCE_REVISION="31406c7e5068571fb3f5534a75869ddc0dd8ad79"
+RUSTUP_INIT_SHA256="b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55"
 APP_NAME="dhcp-web"
 
 fail() {
@@ -20,6 +21,13 @@ prompt_default() {
 
 require_number() {
     [[ "$2" =~ ^[1-9][0-9]*$ ]] || fail "$1 must be a positive whole number."
+}
+
+systemd_quote() {
+    local value="$1"
+    value=${value//\\/\\\\}
+    value=${value//\"/\\\"}
+    printf '"%s"' "$value"
 }
 
 [[ "$EUID" -eq 0 ]] || fail "Run this installer as root on the Proxmox host."
@@ -87,24 +95,31 @@ OPNSENSE_SECRET=""
 read -r -s -p "OPNsense API secret: " OPNSENSE_SECRET
 printf '\n'
 [[ -n "$OPNSENSE_SECRET" ]] || fail "The OPNsense API secret cannot be empty."
-INSECURE="$(prompt_default "Allow invalid OPNsense TLS certificates? (yes/no)" "no")"
-case "$INSECURE" in
-    yes|YES|true|TRUE) OPNSENSE_INSECURE="true" ;;
-    no|NO|false|FALSE) OPNSENSE_INSECURE="false" ;;
-    *) fail "Answer yes or no for invalid TLS certificates." ;;
-esac
+
+APP_USERNAME="$(prompt_default "Web UI username" "admin")"
+[[ -n "$APP_USERNAME" && "$APP_USERNAME" != *:* ]] || fail "Web UI username must be non-empty and cannot contain a colon."
+APP_PASSWORD=""
+APP_PASSWORD_CONFIRM=""
+read -r -s -p "Web UI password: " APP_PASSWORD
+printf '\n'
+read -r -s -p "Confirm web UI password: " APP_PASSWORD_CONFIRM
+printf '\n'
+[[ -n "$APP_PASSWORD" && "$APP_PASSWORD" == "$APP_PASSWORD_CONFIRM" ]] || fail "Web UI passwords must be non-empty and match."
+(( ${#APP_PASSWORD} >= 16 )) || fail "Web UI password must be at least 16 characters."
 
 TMP_DIR="$(mktemp -d)"
 chmod 700 "$TMP_DIR"
 trap 'status=$?; rm -rf "$TMP_DIR"; if [[ $status -ne 0 ]]; then printf "Installation failed (exit %s). Container %s may have been created; inspect it before retrying.\n" "$status" "$CTID" >&2; fi; exit "$status"' EXIT
 
 cat > "$TMP_DIR/$APP_NAME.env" <<EOF
-OPNSENSE_URL=$OPNSENSE_URL
-OPNSENSE_KEY=$OPNSENSE_KEY
-OPNSENSE_SECRET=$OPNSENSE_SECRET
-OPNSENSE_INSECURE=$OPNSENSE_INSECURE
+OPNSENSE_URL=$(systemd_quote "$OPNSENSE_URL")
+OPNSENSE_KEY=$(systemd_quote "$OPNSENSE_KEY")
+OPNSENSE_SECRET=$(systemd_quote "$OPNSENSE_SECRET")
+APP_USERNAME=$(systemd_quote "$APP_USERNAME")
+APP_PASSWORD=$(systemd_quote "$APP_PASSWORD")
 EOF
 chmod 600 "$TMP_DIR/$APP_NAME.env"
+unset APP_PASSWORD APP_PASSWORD_CONFIRM OPNSENSE_KEY OPNSENSE_SECRET
 
 cat > "$TMP_DIR/$APP_NAME.service" <<'EOF'
 [Unit]
@@ -153,18 +168,27 @@ pct create "$CTID" "$TEMPLATE_STORAGE:vztmpl/$TEMPLATE" \
 pct start "$CTID"
 
 printf 'Installing build dependencies and compiling the application...\n'
-pct exec "$CTID" -- env "REPOSITORY=$REPOSITORY" "BRANCH=$BRANCH" bash -lc '
+pct exec "$CTID" -- env \
+    "REPOSITORY=$REPOSITORY" \
+    "SOURCE_REVISION=$SOURCE_REVISION" \
+    "RUSTUP_INIT_SHA256=$RUSTUP_INIT_SHA256" \
+    bash -lc '
     set -euo pipefail
     apt-get update
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         build-essential ca-certificates cmake curl git
-    curl -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh
-    sh /tmp/rustup-init.sh -y --profile minimal
-    rm -f /tmp/rustup-init.sh
+    curl -fsSL https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init \
+        -o /tmp/rustup-init
+    if ! printf "%s  %s\n" "$RUSTUP_INIT_SHA256" /tmp/rustup-init | sha256sum --check --status; then
+        echo "Rustup installer checksum mismatch; refusing to execute." >&2
+        exit 1
+    fi
+    /tmp/rustup-init -y --profile minimal
+    rm -f /tmp/rustup-init
     export PATH="/root/.cargo/bin:$PATH"
-    git clone --depth 1 --single-branch --branch "$BRANCH" \
-        "$REPOSITORY" \
-        /opt/opnsense-automation
+    git clone --no-checkout --single-branch --branch master "$REPOSITORY" /opt/opnsense-automation
+    git -C /opt/opnsense-automation checkout --detach "$SOURCE_REVISION"
+    test "$(git -C /opt/opnsense-automation rev-parse HEAD)" = "$SOURCE_REVISION"
     cd /opt/opnsense-automation
     cargo build --locked --release --jobs 2
     install -o root -g root -m 0755 "target/release/dhcp-web" /usr/local/bin/dhcp-web

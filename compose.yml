@@ -8,6 +8,8 @@ services:
       - OPNSENSE_URL=${OPNSENSE_URL}
       - OPNSENSE_KEY=${OPNSENSE_KEY}
       - OPNSENSE_SECRET=${OPNSENSE_SECRET}
+      - APP_USERNAME=${APP_USERNAME:?Set APP_USERNAME in .env}
+      - APP_PASSWORD=${APP_PASSWORD:?Set APP_PASSWORD in .env}
     depends_on:
       - db
   db:
@@ -25,7 +27,7 @@ services:
   arcane-agent:
     container_name: arcane-agent
     restart: unless-stopped
-    image: ghcr.io/getarcaneapp/agent:latest
+    image: ghcr.io/getarcaneapp/agent@sha256:87473da8b4b89fc01fde0fae2148faf8a667b3ccd651438c04802e1703bd3309
     environment:
       - ARCANE_AGENT=true
       - ARCANE_AGENT_TRANSPORT=auto
@@ -33,6 +35,8 @@ services:
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - arcane-data:/app/data
+    security_opt:
+      - no-new-privileges:true
 volumes:
   arcane-data:
   db-data:

@@ -1,13 +1,16 @@
 use std::{env, sync::Arc, time::Duration};
 
 use axum::{
-    extract::{Path, State},
-    http::StatusCode,
-    response::Html,
+    extract::{Path, Request, State},
+    http::{header, HeaderMap, StatusCode},
+    middleware::{self, Next},
+    response::{Html, IntoResponse, Response},
     routing::{get, patch, post},
     Json, Router,
 };
+use base64::{engine::general_purpose::STANDARD, Engine};
 use serde::Deserialize;
+use subtle::ConstantTimeEq;
 use tokio::sync::RwLock;
 
 mod opnsense;
@@ -30,6 +33,8 @@ struct UpdateRequest {
 struct AppState {
     client: opnsense::Client,
     entries: RwLock<Vec<Entry>>,
+    auth_username: String,
+    auth_password: String,
 }
 
 type Shared = Arc<AppState>;
@@ -45,16 +50,74 @@ async fn refresh(state: &AppState) -> opnsense::Result<()> {
     Ok(())
 }
 
+fn is_authenticated(headers: &HeaderMap, username: &str, password: &str) -> bool {
+    let Some(value) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+    else {
+        return false;
+    };
+    let Some((scheme, credentials)) = value.split_once(' ') else {
+        return false;
+    };
+    if !scheme.eq_ignore_ascii_case("Basic") {
+        return false;
+    }
+
+    let Ok(decoded) = STANDARD.decode(credentials) else {
+        return false;
+    };
+    let Ok(decoded) = String::from_utf8(decoded) else {
+        return false;
+    };
+    let Some((supplied_username, supplied_password)) = decoded.split_once(':') else {
+        return false;
+    };
+
+    let username_matches = supplied_username == username;
+    let password_matches = bool::from(supplied_password.as_bytes().ct_eq(password.as_bytes()));
+    username_matches & password_matches & (supplied_password.len() == password.len())
+}
+
+async fn require_auth(State(state): State<Shared>, request: Request, next: Next) -> Response {
+    if is_authenticated(
+        request.headers(),
+        &state.auth_username,
+        &state.auth_password,
+    ) {
+        next.run(request).await
+    } else {
+        (
+            StatusCode::UNAUTHORIZED,
+            [(
+                header::WWW_AUTHENTICATE,
+                r#"Basic realm="OPNsense Automation", charset="UTF-8""#,
+            )],
+            "Authentication required",
+        )
+            .into_response()
+    }
+}
+
 #[tokio::main]
 async fn main() {
     let url = env::var("OPNSENSE_URL").expect("OPNSENSE_URL must be set");
     let key = env::var("OPNSENSE_KEY").expect("OPNSENSE_KEY must be set");
     let secret = env::var("OPNSENSE_SECRET").expect("OPNSENSE_SECRET must be set");
-    let insecure = env::var("OPNSENSE_INSECURE").map(|v| v == "true").unwrap_or(false);
+    let auth_username = env::var("APP_USERNAME").expect("APP_USERNAME must be set");
+    let auth_password = env::var("APP_PASSWORD").expect("APP_PASSWORD must be set");
+    assert!(
+        !auth_username.is_empty()
+            && !auth_username.contains(':')
+            && auth_password.len() >= 16,
+        "APP_USERNAME must be non-empty and contain no colon; APP_PASSWORD must be at least 16 bytes"
+    );
 
     let state: Shared = Arc::new(AppState {
-        client: opnsense::Client::new(&url, key, secret, insecure).expect("HTTP client"),
+        client: opnsense::Client::new(&url, key, secret).expect("HTTP client"),
         entries: RwLock::new(Vec::new()),
+        auth_username,
+        auth_password,
     });
 
     let bg = state.clone();
@@ -76,6 +139,7 @@ async fn main() {
             "/static-mappings/{id}",
             patch(edit_static_mapping).delete(delete_static_mapping),
         )
+        .layer(middleware::from_fn_with_state(state.clone(), require_auth))
         .with_state(state);
 
     let listener = tokio::net::TcpListener::bind("0.0.0.0:3000").await.unwrap();
@@ -121,4 +185,25 @@ async fn delete_static_mapping(
     s.client.delete_reservation(&id).await.map_err(bad)?;
     refresh(&s).await.map_err(bad)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::HeaderValue;
+
+    #[test]
+    fn basic_auth_requires_matching_credentials() {
+        let mut headers = HeaderMap::new();
+        assert!(!is_authenticated(&headers, "admin", "secret"));
+
+        let encoded = STANDARD.encode("admin:secret");
+        headers.insert(
+            header::AUTHORIZATION,
+            HeaderValue::from_str(&format!("Basic {encoded}")).unwrap(),
+        );
+        assert!(is_authenticated(&headers, "admin", "secret"));
+        assert!(!is_authenticated(&headers, "admin", "wrong"));
+        assert!(!is_authenticated(&headers, "other", "secret"));
+    }
 }
