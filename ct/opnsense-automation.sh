@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+set -Eeuo pipefail
+
+REPOSITORY="https://github.com/OsirisTheSlayer/opnsense-automation.git"
+BRANCH="main"
+APP_NAME="dhcp-web"
+
+fail() {
+    printf 'Error: %s\n' "$*" >&2
+    exit 1
+}
+
+prompt_default() {
+    local label="$1"
+    local default="$2"
+    local value
+    read -r -p "$label [$default]: " value
+    printf '%s' "${value:-$default}"
+}
+
+require_number() {
+    [[ "$2" =~ ^[1-9][0-9]*$ ]] || fail "$1 must be a positive whole number."
+}
+
+[[ "$EUID" -eq 0 ]] || fail "Run this installer as root on the Proxmox host."
+command -v pct >/dev/null || fail "This does not appear to be a Proxmox VE host (pct not found)."
+command -v pveam >/dev/null || fail "pveam is required to download the Debian LXC template."
+command -v pvesm >/dev/null || fail "pvesm is required to find Proxmox storage."
+command -v pvesh >/dev/null || fail "pvesh is required to allocate a container ID."
+
+if [[ -t 0 ]]; then
+    :
+else
+    fail "This installer needs an interactive terminal for container settings and OPNsense credentials."
+fi
+
+CTID_DEFAULT="$(pvesh get /cluster/nextid)"
+CTID="$(prompt_default "Container ID" "$CTID_DEFAULT")"
+[[ "$CTID" =~ ^[1-9][0-9]{1,8}$ ]] || fail "Container ID must be numeric."
+pct status "$CTID" >/dev/null 2>&1 && fail "Container $CTID already exists."
+
+HOSTNAME="$(prompt_default "Container hostname" "opnsense-automation")"
+[[ "$HOSTNAME" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] || fail "Invalid hostname."
+
+CORES="$(prompt_default "CPU cores" "2")"
+MEMORY="$(prompt_default "Memory in MiB" "2048")"
+DISK="$(prompt_default "Root disk in GiB" "12")"
+require_number "CPU cores" "$CORES"
+require_number "Memory" "$MEMORY"
+require_number "Root disk size" "$DISK"
+
+mapfile -t ROOT_STORAGES < <(pvesm status -content rootdir | awk 'NR > 1 && $3 == "active" { print $1 }')
+mapfile -t TEMPLATE_STORAGES < <(pvesm status -content vztmpl | awk 'NR > 1 && $3 == "active" { print $1 }')
+(( ${#ROOT_STORAGES[@]} > 0 )) || fail "No active storage supports LXC root directories."
+(( ${#TEMPLATE_STORAGES[@]} > 0 )) || fail "No active storage supports LXC templates."
+
+ROOT_STORAGE="$(prompt_default "Container storage" "${ROOT_STORAGES[0]}")"
+TEMPLATE_STORAGE="$(prompt_default "Template storage" "${TEMPLATE_STORAGES[0]}")"
+[[ " ${ROOT_STORAGES[*]} " == *" $ROOT_STORAGE "* ]] || fail "Storage '$ROOT_STORAGE' is not an active LXC root-directory storage."
+[[ " ${TEMPLATE_STORAGES[*]} " == *" $TEMPLATE_STORAGE "* ]] || fail "Storage '$TEMPLATE_STORAGE' is not an active template storage."
+
+BRIDGE="$(prompt_default "Network bridge" "vmbr0")"
+[[ -d "/sys/class/net/$BRIDGE" ]] || fail "Network bridge '$BRIDGE' does not exist on this Proxmox host."
+IP_MODE="$(prompt_default "IPv4 configuration (dhcp/static)" "dhcp")"
+case "$IP_MODE" in
+    dhcp)
+        NET_CONFIG="name=eth0,bridge=$BRIDGE,ip=dhcp"
+        ;;
+    static)
+        IP_CIDR="$(prompt_default "Static IPv4 address with prefix" "192.168.1.50/24")"
+        GATEWAY="$(prompt_default "IPv4 gateway" "192.168.1.1")"
+        NET_CONFIG="name=eth0,bridge=$BRIDGE,ip=$IP_CIDR,gw=$GATEWAY"
+        ;;
+    *)
+        fail "Choose either dhcp or static."
+        ;;
+esac
+
+OPNSENSE_URL=""
+read -r -p "OPNsense URL (for example https://192.168.1.1): " OPNSENSE_URL
+[[ "$OPNSENSE_URL" =~ ^https?://[^[:space:]]+$ ]] || fail "Enter a valid OPNsense http:// or https:// URL."
+OPNSENSE_KEY=""
+read -r -s -p "OPNsense API key: " OPNSENSE_KEY
+printf '\n'
+[[ -n "$OPNSENSE_KEY" ]] || fail "The OPNsense API key cannot be empty."
+OPNSENSE_SECRET=""
+read -r -s -p "OPNsense API secret: " OPNSENSE_SECRET
+printf '\n'
+[[ -n "$OPNSENSE_SECRET" ]] || fail "The OPNsense API secret cannot be empty."
+INSECURE="$(prompt_default "Allow invalid OPNsense TLS certificates? (yes/no)" "no")"
+case "$INSECURE" in
+    yes|YES|true|TRUE) OPNSENSE_INSECURE="true" ;;
+    no|NO|false|FALSE) OPNSENSE_INSECURE="false" ;;
+    *) fail "Answer yes or no for invalid TLS certificates." ;;
+esac
+
+TMP_DIR="$(mktemp -d)"
+chmod 700 "$TMP_DIR"
+trap 'status=$?; rm -rf "$TMP_DIR"; if [[ $status -ne 0 ]]; then printf "Installation failed (exit %s). Container %s may have been created; inspect it before retrying.\n" "$status" "$CTID" >&2; fi; exit "$status"' EXIT
+
+cat > "$TMP_DIR/$APP_NAME.env" <<EOF
+OPNSENSE_URL=$OPNSENSE_URL
+OPNSENSE_KEY=$OPNSENSE_KEY
+OPNSENSE_SECRET=$OPNSENSE_SECRET
+OPNSENSE_INSECURE=$OPNSENSE_INSECURE
+EOF
+chmod 600 "$TMP_DIR/$APP_NAME.env"
+
+cat > "$TMP_DIR/$APP_NAME.service" <<'EOF'
+[Unit]
+Description=OPNsense DHCP and static reservation manager
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dhcp-web
+Group=dhcp-web
+EnvironmentFile=/etc/dhcp-web.env
+ExecStart=/usr/local/bin/dhcp-web
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+printf '\nUpdating Proxmox template list...\n'
+pveam update
+TEMPLATE="$(pveam available --section system | awk '$2 ~ /^debian-12-standard_/ { print $2 }' | sort -V | tail -n 1)"
+[[ -n "$TEMPLATE" ]] || fail "Could not find an available Debian 12 standard LXC template."
+if ! pveam list "$TEMPLATE_STORAGE" | grep -Fq "$TEMPLATE"; then
+    pveam download "$TEMPLATE_STORAGE" "$TEMPLATE"
+fi
+
+printf '\nCreating container %s...\n' "$CTID"
+pct create "$CTID" "$TEMPLATE_STORAGE:vztmpl/$TEMPLATE" \
+    --hostname "$HOSTNAME" \
+    --ostype debian \
+    --arch amd64 \
+    --cores "$CORES" \
+    --memory "$MEMORY" \
+    --swap 512 \
+    --rootfs "$ROOT_STORAGE:$DISK" \
+    --net0 "$NET_CONFIG" \
+    --onboot 1 \
+    --unprivileged 1
+pct start "$CTID"
+
+printf 'Installing build dependencies and compiling the application...\n'
+pct exec "$CTID" -- env "REPOSITORY=$REPOSITORY" "BRANCH=$BRANCH" bash -lc '
+    set -euo pipefail
+    apt-get update
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+        build-essential ca-certificates cmake curl git
+    curl -fsSL https://sh.rustup.rs -o /tmp/rustup-init.sh
+    sh /tmp/rustup-init.sh -y --profile minimal
+    rm -f /tmp/rustup-init.sh
+    export PATH="/root/.cargo/bin:$PATH"
+    git clone --depth 1 --single-branch --branch "$BRANCH" \
+        "$REPOSITORY" \
+        /opt/opnsense-automation
+    cd /opt/opnsense-automation
+    cargo build --locked --release --jobs 2
+    install -o root -g root -m 0755 "target/release/dhcp-web" /usr/local/bin/dhcp-web
+    groupadd --system dhcp-web
+    useradd --system --gid dhcp-web --home-dir /nonexistent --shell /usr/sbin/nologin dhcp-web
+'
+
+pct push "$CTID" "$TMP_DIR/$APP_NAME.env" "/etc/$APP_NAME.env"
+pct push "$CTID" "$TMP_DIR/$APP_NAME.service" "/etc/systemd/system/$APP_NAME.service"
+pct exec "$CTID" -- chmod 600 "/etc/$APP_NAME.env"
+pct exec "$CTID" -- systemctl daemon-reload
+pct exec "$CTID" -- systemctl enable --now "$APP_NAME.service"
+pct exec "$CTID" -- systemctl is-active --quiet "$APP_NAME.service"
+
+printf 'Removing build-only files and dependencies...\n'
+pct exec "$CTID" -- bash -lc '
+    set -euo pipefail
+    rm -rf /opt/opnsense-automation /root/.cargo /root/.rustup
+    DEBIAN_FRONTEND=noninteractive apt-get purge -y build-essential cmake curl git
+    apt-get autoremove -y
+    apt-get clean
+    rm -rf /var/lib/apt/lists/*
+'
+
+CONTAINER_IP="$(pct exec "$CTID" -- hostname -I | awk '{ print $1 }')"
+printf '\nInstallation complete.\n'
+printf 'Container: %s (%s)\n' "$CTID" "$HOSTNAME"
+printf 'Web UI:    http://%s:3000\n' "${CONTAINER_IP:-<container-ip>}"
+printf 'Service:   pct exec %s -- systemctl status %s\n' "$CTID" "$APP_NAME"
+printf 'Logs:      pct exec %s -- journalctl -u %s -f\n' "$CTID" "$APP_NAME"
