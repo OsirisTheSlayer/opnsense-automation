@@ -12,7 +12,7 @@ A small Rust web app for viewing DHCP leases and managing static IPv4 reservatio
 
 ## Install on Proxmox VE
 
-The installer presents an interactive `whiptail` text-based wizard, creates a Debian 12 LXC on the Proxmox host, builds the application inside it, and installs a systemd service.
+The installer uses the Community Scripts LXC framework to create a Debian 13 container and install the application as a systemd service. The framework enables LXC nesting by default and provides the container, storage, and network settings.
 
 Run this single command from a root shell on the Proxmox VE host, not from inside an LXC:
 
@@ -20,23 +20,19 @@ Run this single command from a root shell on the Proxmox VE host, not from insid
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/OsirisTheSlayer/opnsense-automation/master/ct/opnsense-automation.sh)"
 ```
 
-The repository must be publicly accessible. This command downloads and runs the installer as root; review the [installer source](https://github.com/OsirisTheSlayer/opnsense-automation/blob/master/ct/opnsense-automation.sh) before running it. The installer verifies the Rust bootstrap binary and builds application source from a pinned Git commit.
+The repository must be publicly accessible. This command downloads and runs the installer as root; review the [installer source](https://github.com/OsirisTheSlayer/opnsense-automation/blob/master/ct/opnsense-automation.sh) and [application installer](https://github.com/OsirisTheSlayer/opnsense-automation/blob/master/install/opnsense-automation-install.sh) before running it. The Community Scripts framework is fetched from its upstream repository, the Rust bootstrap binary is checksum-verified, and application source is built from a pinned Git commit. The installer currently supports amd64 containers.
 
 ### Installer prompts and defaults
 
-The installer asks for:
+The framework defaults to 2 CPU cores, 2048 MiB RAM, 12 GiB disk, and an unprivileged container. It lets you configure the container ID, hostname, storage, and network. During installation, the app installer asks for:
 
-- Container ID and hostname.
-- CPU, memory, and disk allocation (defaults: 2 cores, 2048 MiB RAM, 12 GiB disk).
-- Proxmox storage for the container and Debian template.
-- Network bridge and DHCP or static IPv4 configuration.
 - OPNsense URL, API key, and API secret.
 - Optional Arcane agent token (entered without echo).
 - The web UI username is `admin`; the installer generates a random password.
 
-The installer copies `.env.example` to `/opt/opnsense-automation/.env`, fills it with the prompted OPNsense values and optional Arcane token, and generates the web credentials. The systemd service loads this file with `EnvironmentFile`; the Rust app does not consume `ARCANE_TOKEN`, and this installer does not install an Arcane agent. The `.env` and `credentials.txt` files are root-only (`0600`) inside the container. Retrieve the generated credentials with `pct exec <container-id> -- cat /opt/opnsense-automation/credentials.txt`. OPNsense TLS certificate verification is always enabled; install the appropriate CA certificate in the container if OPNsense uses a private CA.
+The installer writes the prompted OPNsense values, optional Arcane token, and generated web credentials to `/opt/opnsense-automation/.env`. The systemd service loads this file with `EnvironmentFile`; the Rust app does not consume `ARCANE_TOKEN`, and this installer does not install an Arcane agent. The `.env`, source revision marker, and `credentials.txt` files are root-only (`0600`) inside the container. Retrieve the generated credentials with `pct exec <container-id> -- cat /opt/opnsense-automation/credentials.txt`. OPNsense TLS certificate verification is always enabled; install the appropriate CA certificate in the container if OPNsense uses a private CA.
 
-The installer requires an active Proxmox storage that supports LXC root directories and another that supports LXC templates. The selected network bridge must exist on the Proxmox host. The host and new container need internet access to download the Debian template, Rust toolchain, dependencies, and project source.
+The host and new container need internet access to download the Debian template, Community Scripts framework, Rust toolchain, dependencies, and project source. Build tools remain installed in the container; the update action installs or repairs the Rust toolchain if framework cleanup has removed it. Updates rebuild the commit pinned by the current installer and leave the existing environment and credentials files untouched.
 
 When installation completes, open `http://<container-ip>:3000` and authenticate with the web UI credentials. Basic authentication does not encrypt traffic; use an HTTPS reverse proxy or restrict access to a trusted management network and firewall the port.
 

@@ -1,275 +1,121 @@
 #!/usr/bin/env bash
-set -Eeuo pipefail
 
-REPOSITORY="https://github.com/OsirisTheSlayer/opnsense-automation.git"
+_CS_DEFAULT_URL="${_CS_DEFAULT_URL:-https://raw.githubusercontent.com/OsirisTheSlayer/opnsense-automation/master}"
+_cs_boot="${COMMUNITY_SCRIPTS_CORE_DIR:-$(dirname "${BASH_SOURCE[0]}")/../../core}/core/build.func"
+source "$_cs_boot" 2>/dev/null || source <(curl -fsSL "${COMMUNITY_SCRIPTS_CORE_URL:-https://raw.githubusercontent.com/community-scripts/core/main}/core/build.func")
+
+APP="OPNsense Automation"
+REPO_SLUG="${REPO_SLUG:-OsirisTheSlayer/opnsense-automation}"
+SCRIPT_SLUG="${SCRIPT_SLUG:-opnsense-automation}"
+NSAPP="${NSAPP:-opnsense-automation}"
 SOURCE_REVISION="2c53d775d1773b4c9db0ebbd1a493714ca64daf9"
-RUSTUP_INIT_SHA256="b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55"
-APP_NAME="dhcp-web"
-UI_TITLE="OPNsense Automation LXC Installer"
-UI_BACKTITLE="Proxmox VE"
 
-fail() {
-    local message="$*"
-    if command -v whiptail >/dev/null 2>&1 && [[ -t 0 ]]; then
-        whiptail --backtitle "$UI_BACKTITLE" --title "$UI_TITLE" --msgbox "Error: $message" 10 76 || true
+var_tags="${var_tags:-network}"
+var_disk="${var_disk:-12}"
+var_cpu="${var_cpu:-2}"
+var_ram="${var_ram:-2048}"
+var_os="${var_os:-debian}"
+var_version="${var_version:-13}"
+var_arm64="${var_arm64:-no}"
+var_unprivileged="${var_unprivileged:-1}"
+var_install="${var_install:-opnsense-automation-install}"
+var_appversion="$SOURCE_REVISION"
+
+header_info "$APP"
+variables
+color
+catch_errors
+
+update_script() {
+  header_info "$APP"
+  check_container_storage
+  check_container_resources
+  if [[ ! -d /opt/opnsense-automation ]]; then
+    msg_error "No ${APP} installation found!"
+    exit 1
+  fi
+  if [[ ! -x /usr/local/bin/dhcp-web ]]; then
+    msg_error "The ${APP} binary is missing."
+    exit 1
+  fi
+  if [[ ! "$SOURCE_REVISION" =~ ^[0-9a-f]{40}$ ]]; then
+    msg_error "The configured source revision is invalid."
+    exit 1
+  fi
+  if [[ -f /opt/opnsense-automation/.source-revision ]] &&
+    [[ "$(< /opt/opnsense-automation/.source-revision)" == "$SOURCE_REVISION" ]]; then
+    msg_ok "${APP} is already at the configured source revision."
+    exit 0
+  fi
+
+  local build_dir
+  build_dir="$(mktemp -d)"
+  trap 'rm -rf "$build_dir"' EXIT
+
+  msg_info "Preparing Rust build environment"
+  ensure_dependencies build-essential ca-certificates cmake curl git
+  export PATH="/root/.cargo/bin:$PATH"
+  if [[ ! -x /root/.cargo/bin/rustup ]]; then
+    curl -fsSL --retry 3 --connect-timeout 10 \
+      https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init \
+      -o "$build_dir/rustup-init"
+    if ! printf '%s  %s\n' \
+      "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55" \
+      "$build_dir/rustup-init" | sha256sum --check --status; then
+      msg_error "Rustup installer checksum mismatch; refusing to execute."
+      exit 1
+    fi
+    "$build_dir/rustup-init" -y --profile minimal
+  fi
+  if ! /root/.cargo/bin/cargo --version >/dev/null 2>&1; then
+    /root/.cargo/bin/rustup toolchain install stable
+    /root/.cargo/bin/rustup default stable
+  fi
+  /root/.cargo/bin/cargo --version >/dev/null \
+    || { msg_error "Could not install Rust."; exit 1; }
+  msg_ok "Rust build environment ready"
+
+  msg_info "Building ${APP}"
+  git clone --no-checkout --single-branch --branch master \
+    https://github.com/OsirisTheSlayer/opnsense-automation.git "$build_dir/source"
+  git -C "$build_dir/source" checkout --detach "$SOURCE_REVISION"
+  if [[ "$(git -C "$build_dir/source" rev-parse HEAD)" != "$SOURCE_REVISION" ]]; then
+    msg_error "The checked-out source does not match the configured revision."
+    exit 1
+  fi
+  (cd "$build_dir/source" && cargo build --locked --release --jobs 2)
+  install -o root -g root -m 0755 "$build_dir/source/target/release/dhcp-web" "$build_dir/dhcp-web"
+  cp -p /usr/local/bin/dhcp-web "$build_dir/dhcp-web.previous"
+  msg_ok "Built ${APP}"
+
+  msg_info "Restarting ${APP}"
+  systemctl stop dhcp-web
+  install -o root -g root -m 0755 "$build_dir/dhcp-web" /usr/local/bin/.dhcp-web.new
+  mv -f /usr/local/bin/.dhcp-web.new /usr/local/bin/dhcp-web
+  if ! systemctl start dhcp-web || ! systemctl is-active --quiet dhcp-web; then
+    msg_error "The updated service did not start; restoring the previous binary."
+    install -o root -g root -m 0755 "$build_dir/dhcp-web.previous" /usr/local/bin/.dhcp-web.restore
+    mv -f /usr/local/bin/.dhcp-web.restore /usr/local/bin/dhcp-web
+    if systemctl start dhcp-web && systemctl is-active --quiet dhcp-web; then
+      msg_error "The previous binary was restored, but the update failed."
     else
-        printf 'Error: %s\n' "$message" >&2
+      msg_error "The previous binary was restored, but the service could not be restarted."
     fi
     exit 1
+  fi
+  printf '%s\n' "$SOURCE_REVISION" > /opt/opnsense-automation/.source-revision
+  msg_ok "Updated ${APP}"
+  msg_ok "Updated successfully!"
+  exit 0
 }
 
-prompt_default() {
-    local label="$1"
-    local default="$2"
-    local value
-    value="$(whiptail --backtitle "$UI_BACKTITLE" --title "$UI_TITLE" \
-        --inputbox "$label" 10 76 "$default" 3>&1 1>&2 2>&3)" || fail "Installation cancelled."
-    printf '%s' "${value:-$default}"
-}
+start
+build_container
+description
 
-prompt_value() {
-    local label="$1"
-    local value
-    value="$(whiptail --backtitle "$UI_BACKTITLE" --title "$UI_TITLE" \
-        --inputbox "$label" 10 76 3>&1 1>&2 2>&3)" || fail "Installation cancelled."
-    printf '%s' "$value"
-}
-
-prompt_secret() {
-    local label="$1"
-    local value
-    value="$(whiptail --backtitle "$UI_BACKTITLE" --title "$UI_TITLE" \
-        --passwordbox "$label" 10 76 3>&1 1>&2 2>&3)" || fail "Installation cancelled."
-    printf '%s' "$value"
-}
-
-select_option() {
-    local prompt="$1"
-    local default="$2"
-    shift 2
-    local value
-    value="$(whiptail --backtitle "$UI_BACKTITLE" --title "$UI_TITLE" \
-        --default-item "$default" --menu "$prompt" 18 76 8 "$@" 3>&1 1>&2 2>&3)" \
-        || fail "Installation cancelled."
-    printf '%s' "$value"
-}
-
-require_number() {
-    [[ "$2" =~ ^[1-9][0-9]*$ ]] || fail "$1 must be a positive whole number."
-}
-
-systemd_quote() {
-    local value="$1"
-    value=${value//\\/\\\\}
-    value=${value//\"/\\\"}
-    printf '"%s"' "$value"
-}
-
-[[ "$EUID" -eq 0 ]] || fail "Run this installer as root on the Proxmox host."
-command -v whiptail >/dev/null || fail "whiptail is required for the installer dialogs."
-command -v pct >/dev/null || fail "This does not appear to be a Proxmox VE host (pct not found)."
-command -v pveam >/dev/null || fail "pveam is required to download the Debian LXC template."
-command -v pvesm >/dev/null || fail "pvesm is required to find Proxmox storage."
-command -v pvesh >/dev/null || fail "pvesh is required to allocate a container ID."
-
-if [[ -t 0 && -t 1 ]]; then
-    :
-else
-    fail "This installer needs an interactive terminal for its dialog interface."
-fi
-
-whiptail --backtitle "$UI_BACKTITLE" --title "$UI_TITLE" \
-    --msgbox "This wizard will create a Debian 12 LXC and install the OPNsense automation service." 10 76
-
-CTID_DEFAULT="$(pvesh get /cluster/nextid)"
-CTID="$(prompt_default "Container ID" "$CTID_DEFAULT")"
-[[ "$CTID" =~ ^[1-9][0-9]{1,8}$ ]] || fail "Container ID must be numeric."
-pct status "$CTID" >/dev/null 2>&1 && fail "Container $CTID already exists."
-
-HOSTNAME="$(prompt_default "Container hostname" "opnsense-automation")"
-[[ "$HOSTNAME" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] || fail "Invalid hostname."
-
-CORES="$(prompt_default "CPU cores" "2")"
-MEMORY="$(prompt_default "Memory in MiB" "2048")"
-DISK="$(prompt_default "Root disk in GiB" "12")"
-require_number "CPU cores" "$CORES"
-require_number "Memory" "$MEMORY"
-require_number "Root disk size" "$DISK"
-
-mapfile -t ROOT_STORAGES < <(pvesm status -content rootdir | awk 'NR > 1 && $3 == "active" { print $1 }')
-mapfile -t TEMPLATE_STORAGES < <(pvesm status -content vztmpl | awk 'NR > 1 && $3 == "active" { print $1 }')
-(( ${#ROOT_STORAGES[@]} > 0 )) || fail "No active storage supports LXC root directories."
-(( ${#TEMPLATE_STORAGES[@]} > 0 )) || fail "No active storage supports LXC templates."
-
-ROOT_STORAGE_OPTIONS=()
-for storage in "${ROOT_STORAGES[@]}"; do
-    ROOT_STORAGE_OPTIONS+=("$storage" "LXC container storage")
-done
-ROOT_STORAGE="$(select_option "Select storage for the container" "${ROOT_STORAGES[0]}" "${ROOT_STORAGE_OPTIONS[@]}")"
-TEMPLATE_STORAGE_OPTIONS=()
-for storage in "${TEMPLATE_STORAGES[@]}"; do
-    TEMPLATE_STORAGE_OPTIONS+=("$storage" "LXC template storage")
-done
-TEMPLATE_STORAGE="$(select_option "Select storage for the Debian template" "${TEMPLATE_STORAGES[0]}" "${TEMPLATE_STORAGE_OPTIONS[@]}")"
-[[ " ${ROOT_STORAGES[*]} " == *" $ROOT_STORAGE "* ]] || fail "Storage '$ROOT_STORAGE' is not an active LXC root-directory storage."
-[[ " ${TEMPLATE_STORAGES[*]} " == *" $TEMPLATE_STORAGE "* ]] || fail "Storage '$TEMPLATE_STORAGE' is not an active template storage."
-
-BRIDGE="$(prompt_default "Network bridge" "vmbr0")"
-[[ -d "/sys/class/net/$BRIDGE" ]] || fail "Network bridge '$BRIDGE' does not exist on this Proxmox host."
-IP_MODE="$(select_option "Select IPv4 configuration" "dhcp" \
-    dhcp "Use DHCP" \
-    static "Set a static IPv4 address")"
-case "$IP_MODE" in
-    dhcp)
-        NET_CONFIG="name=eth0,bridge=$BRIDGE,ip=dhcp"
-        ;;
-    static)
-        IP_CIDR="$(prompt_default "Static IPv4 address with prefix" "192.168.1.50/24")"
-        GATEWAY="$(prompt_default "IPv4 gateway" "192.168.1.1")"
-        NET_CONFIG="name=eth0,bridge=$BRIDGE,ip=$IP_CIDR,gw=$GATEWAY"
-        ;;
-    *)
-        fail "Choose either dhcp or static."
-        ;;
-esac
-
-OPNSENSE_URL="$(prompt_value "OPNsense HTTPS URL (for example https://192.168.1.1)")"
-[[ "$OPNSENSE_URL" =~ ^https://[^[:space:]]+$ ]] || fail "Enter an OPNsense HTTPS URL."
-OPNSENSE_KEY="$(prompt_secret "OPNsense API key")"
-[[ -n "$OPNSENSE_KEY" ]] || fail "The OPNsense API key cannot be empty."
-OPNSENSE_SECRET="$(prompt_secret "OPNsense API secret")"
-[[ -n "$OPNSENSE_SECRET" ]] || fail "The OPNsense API secret cannot be empty."
-
-ARCANE_TOKEN=""
-ARCANE_TOKEN="$(prompt_secret "Arcane agent token (optional; leave blank if unused)")"
-
-APP_USERNAME="admin"
-APP_PASSWORD="$(od -An -N24 -tx1 /dev/urandom | tr -d '[:space:]')"
-(( ${#APP_PASSWORD} == 48 )) || fail "Could not generate the web UI password."
-
-TMP_DIR="$(mktemp -d)"
-chmod 700 "$TMP_DIR"
-trap 'status=$?; rm -rf "$TMP_DIR"; if [[ $status -ne 0 ]]; then printf "Installation failed (exit %s). Container %s may have been created; inspect it before retrying.\n" "$status" "$CTID" >&2; fi; exit "$status"' EXIT
-
-cat > "$TMP_DIR/$APP_NAME.env" <<EOF
-ARCANE_TOKEN=$(systemd_quote "$ARCANE_TOKEN")
-OPNSENSE_URL=$(systemd_quote "$OPNSENSE_URL")
-OPNSENSE_KEY=$(systemd_quote "$OPNSENSE_KEY")
-OPNSENSE_SECRET=$(systemd_quote "$OPNSENSE_SECRET")
-APP_USERNAME=$(systemd_quote "$APP_USERNAME")
-APP_PASSWORD=$(systemd_quote "$APP_PASSWORD")
-EOF
-chmod 600 "$TMP_DIR/$APP_NAME.env"
-cat > "$TMP_DIR/credentials.txt" <<EOF
-Web UI username: $APP_USERNAME
-Web UI password: $APP_PASSWORD
-EOF
-chmod 600 "$TMP_DIR/credentials.txt"
-unset APP_PASSWORD OPNSENSE_KEY OPNSENSE_SECRET ARCANE_TOKEN
-
-cat > "$TMP_DIR/$APP_NAME.service" <<'EOF'
-[Unit]
-Description=OPNsense DHCP and static reservation manager
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-Type=simple
-User=dhcp-web
-Group=dhcp-web
-EnvironmentFile=/opt/opnsense-automation/.env
-ExecStart=/usr/local/bin/dhcp-web
-Restart=on-failure
-RestartSec=5
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=strict
-ProtectHome=true
-UMask=0077
-
-[Install]
-WantedBy=multi-user.target
-EOF
-
-printf '\nUpdating Proxmox template list...\n'
-pveam update
-TEMPLATE="$(pveam available --section system | awk '$2 ~ /^debian-12-standard_/ { print $2 }' | sort -V | tail -n 1)"
-[[ -n "$TEMPLATE" ]] || fail "Could not find an available Debian 12 standard LXC template."
-if ! pveam list "$TEMPLATE_STORAGE" | grep -Fq "$TEMPLATE"; then
-    pveam download "$TEMPLATE_STORAGE" "$TEMPLATE"
-fi
-
-printf '\nCreating container %s...\n' "$CTID"
-pct create "$CTID" "$TEMPLATE_STORAGE:vztmpl/$TEMPLATE" \
-    --hostname "$HOSTNAME" \
-    --ostype debian \
-    --arch amd64 \
-    --cores "$CORES" \
-    --memory "$MEMORY" \
-    --swap 512 \
-    --rootfs "$ROOT_STORAGE:$DISK" \
-    --net0 "$NET_CONFIG" \
-    --onboot 1 \
-    --unprivileged 1
-pct start "$CTID"
-
-printf 'Installing build dependencies and compiling the application...\n'
-pct exec "$CTID" -- env \
-    "REPOSITORY=$REPOSITORY" \
-    "SOURCE_REVISION=$SOURCE_REVISION" \
-    "RUSTUP_INIT_SHA256=$RUSTUP_INIT_SHA256" \
-    bash -lc '
-    set -euo pipefail
-    apt-get update
-    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-        build-essential ca-certificates cmake curl git
-    curl -fsSL https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init \
-        -o /tmp/rustup-init
-    if ! printf "%s  %s\n" "$RUSTUP_INIT_SHA256" /tmp/rustup-init | sha256sum --check --status; then
-        echo "Rustup installer checksum mismatch; refusing to execute." >&2
-        exit 1
-    fi
-    /tmp/rustup-init -y --profile minimal
-    rm -f /tmp/rustup-init
-    export PATH="/root/.cargo/bin:$PATH"
-    git clone --no-checkout --single-branch --branch master "$REPOSITORY" /tmp/opnsense-automation-build
-    git -C /tmp/opnsense-automation-build checkout --detach "$SOURCE_REVISION"
-    test "$(git -C /tmp/opnsense-automation-build rev-parse HEAD)" = "$SOURCE_REVISION"
-    cd /tmp/opnsense-automation-build
-    install -d -o root -g root -m 0700 /opt/opnsense-automation
-    cp .env.example /opt/opnsense-automation/.env
-    chmod 600 /opt/opnsense-automation/.env
-    cargo build --locked --release --jobs 2
-    install -o root -g root -m 0755 "target/release/dhcp-web" /usr/local/bin/dhcp-web
-    groupadd --system dhcp-web
-    useradd --system --gid dhcp-web --home-dir /nonexistent --shell /usr/sbin/nologin dhcp-web
-'
-
-pct push "$CTID" "$TMP_DIR/$APP_NAME.env" "/opt/opnsense-automation/.env"
-pct push "$CTID" "$TMP_DIR/credentials.txt" "/opt/opnsense-automation/credentials.txt"
-pct push "$CTID" "$TMP_DIR/$APP_NAME.service" "/etc/systemd/system/$APP_NAME.service"
-pct exec "$CTID" -- chown root:root /opt/opnsense-automation/.env /opt/opnsense-automation/credentials.txt
-pct exec "$CTID" -- chmod 600 /opt/opnsense-automation/.env /opt/opnsense-automation/credentials.txt
-pct exec "$CTID" -- systemctl daemon-reload
-pct exec "$CTID" -- systemctl enable --now "$APP_NAME.service"
-pct exec "$CTID" -- systemctl is-active --quiet "$APP_NAME.service"
-
-printf 'Removing build-only files and dependencies...\n'
-pct exec "$CTID" -- bash -lc '
-    set -euo pipefail
-    rm -rf /tmp/opnsense-automation-build /root/.cargo /root/.rustup
-    DEBIAN_FRONTEND=noninteractive apt-get purge -y build-essential cmake curl git
-    apt-get autoremove -y
-    apt-get clean
-    rm -rf /var/lib/apt/lists/*
-'
-
-CONTAINER_IP="$(pct exec "$CTID" -- hostname -I | awk '{ print $1 }')"
-whiptail --backtitle "$UI_BACKTITLE" --title "$UI_TITLE" \
-    --msgbox "Installation complete.
-
-Container:   $CTID ($HOSTNAME)
-Web UI:      http://${CONTAINER_IP:-<container-ip>}:3000
-Username:    $APP_USERNAME
-Credentials: pct exec $CTID -- cat /opt/opnsense-automation/credentials.txt
-Service:     pct exec $CTID -- systemctl status $APP_NAME" 16 80
+msg_ok "Completed successfully!"
+echo -e "${CREATING}${GN}${APP} setup has been successfully initialized!${CL}"
+echo -e "${INFO}${YW}Access it using the following URL:${CL}"
+echo -e "${GATEWAY}${BGN}http://${IP}:3000${CL}"
+echo -e "${INFO}${YW}Retrieve credentials with:${CL}"
+echo -e "${GATEWAY}${BGN}pct exec ${CTID} -- cat /opt/opnsense-automation/credentials.txt${CL}"
