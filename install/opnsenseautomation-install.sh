@@ -72,6 +72,7 @@ curl -fsSL --retry 3 --connect-timeout 10 \
 if ! printf '%s  %s\n' "$RUSTUP_INIT_SHA256" "$BUILD_DIR/rustup-init" | sha256sum --check --status; then
   fail "Rustup installer checksum mismatch; refusing to execute."
 fi
+chmod 700 "$BUILD_DIR/rustup-init"
 "$BUILD_DIR/rustup-init" -y --profile minimal
 export PATH="/root/.cargo/bin:$PATH"
 msg_ok "Installed the Rust toolchain"

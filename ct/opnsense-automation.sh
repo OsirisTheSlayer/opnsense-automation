@@ -63,6 +63,7 @@ update_script() {
       msg_error "Rustup installer checksum mismatch; refusing to execute."
       exit 1
     fi
+    chmod 700 "$build_dir/rustup-init"
     "$build_dir/rustup-init" -y --profile minimal
   fi
   if ! /root/.cargo/bin/cargo --version >/dev/null 2>&1; then
