@@ -12,6 +12,8 @@ services:
       - APP_PASSWORD=${APP_PASSWORD:?Set APP_PASSWORD in .env}
     depends_on:
       - db
+    extra_hosts:
+      - "opnsense_host:<OPNSENSE_HOST_IP>"
   db:
     restart: unless-stopped
     image: postgres:13
