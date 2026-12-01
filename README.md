@@ -20,7 +20,7 @@ Run this single command from a root shell on the Proxmox VE host, not from insid
 bash -c "$(curl -fsSL https://raw.githubusercontent.com/OsirisTheSlayer/opnsense-automation/master/ct/opnsense-automation.sh)"
 ```
 
-The repository must be publicly accessible. This command downloads and runs the installer as root; review the [installer source](https://github.com/OsirisTheSlayer/opnsense-automation/blob/master/ct/opnsense-automation.sh) and [application installer](https://github.com/OsirisTheSlayer/opnsense-automation/blob/master/install/opnsense-automation-install.sh) before running it. The Community Scripts framework is fetched from its upstream repository, the Rust bootstrap binary is checksum-verified, and application source is built from a pinned Git commit. The installer currently supports amd64 containers.
+The repository must be publicly accessible. This command downloads and runs the installer as root; review the [installer source](https://github.com/OsirisTheSlayer/opnsense-automation/blob/master/ct/opnsense-automation.sh) and [application installer](https://github.com/OsirisTheSlayer/opnsense-automation/blob/master/install/opnsenseautomation-install.sh) before running it. The Community Scripts framework is fetched from its upstream repository, the Rust bootstrap binary is checksum-verified, and application source is built from a pinned Git commit. The installer currently supports amd64 containers.
 
 ### Installer prompts and defaults
 

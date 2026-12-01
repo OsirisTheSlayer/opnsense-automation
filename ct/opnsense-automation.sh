@@ -6,8 +6,7 @@ source "$_cs_boot" 2>/dev/null || source <(curl -fsSL "${COMMUNITY_SCRIPTS_CORE_
 
 APP="OPNsense Automation"
 REPO_SLUG="${REPO_SLUG:-OsirisTheSlayer/opnsense-automation}"
-SCRIPT_SLUG="${SCRIPT_SLUG:-opnsense-automation}"
-NSAPP="${NSAPP:-opnsense-automation}"
+SCRIPT_SLUG="${SCRIPT_SLUG:-opnsenseautomation}"
 SOURCE_REVISION="2c53d775d1773b4c9db0ebbd1a493714ca64daf9"
 
 var_tags="${var_tags:-network}"
@@ -18,7 +17,6 @@ var_os="${var_os:-debian}"
 var_version="${var_version:-13}"
 var_arm64="${var_arm64:-no}"
 var_unprivileged="${var_unprivileged:-1}"
-var_install="${var_install:-opnsense-automation-install}"
 var_appversion="$SOURCE_REVISION"
 
 header_info "$APP"
